@@ -1,0 +1,87 @@
+name: Build TinyVoice Android APK from ZIP
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ARM64 debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Extract uploaded source ZIP
+        run: |
+          test -s TinyVoiceAndroid-project.zip
+          mkdir -p _source
+          unzip -q TinyVoiceAndroid-project.zip -d _source
+          test -f _source/TinyVoiceAndroid/settings.gradle.kts
+          test -f _source/TinyVoiceAndroid/app/build.gradle.kts
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK, NDK and CMake
+        run: |
+          sdkmanager --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Set up Rust for Android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build TinyASR native library
+        working-directory: _source/TinyVoiceAndroid
+        env:
+          CARGO_TERM_COLOR: always
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          test -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          chmod +x scripts/build-native.sh
+          ./scripts/build-native.sh
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Assemble debug APK
+        working-directory: _source/TinyVoiceAndroid
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
+
+      - name: Verify APK and calculate checksum
+        working-directory: _source/TinyVoiceAndroid
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          sha256sum "$APK" > "$APK.sha256"
+          ls -lh "$APK" "$APK.sha256"
+
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinyvoice-debug-apk
+          path: |
+            _source/TinyVoiceAndroid/app/build/outputs/apk/debug/app-debug.apk
+            _source/TinyVoiceAndroid/app/build/outputs/apk/debug/app-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
